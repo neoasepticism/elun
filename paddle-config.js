@@ -1,5 +1,6 @@
 // Elun · 체크아웃 단일 정본
-//   해외(영문): Digistore24 (2026-07-23 Paddle이 astrology 카테고리 거절 → 전환)
+//   해외(영문): PayPal 직접 연동 (2026-11-30~). Digistore24 는 승인 보류로 비활성 폴백만 남김.
+//              (2026-07-23 Paddle astrology 거절 → DS24 → 2026-08 DS24 승인 보류)
 //   국내(/ko/): NHN KCP 표준결제 직접 연동 (2026-07-31 포트원 경유 → KCP 단독 전환)
 // 이 파일 하나만 고치면 모든 페이지(index/ko/index, result/ko/result, 리포트 내 업그레이드 CTA)에 반영됩니다.
 //
@@ -392,6 +393,142 @@ async function elunOpenPlayCheckout(priceKey, opts) {
   }
 }
 
+// ── PayPal (영문판 해외결제) ───────────────────────────────────────────
+// 서버 /payment/paypal/config 가 enabled:false(키 미설정)면 기존 안내로 폴백 → 안전.
+// 금액은 서버가 정한다(프론트 표시가와 Railway PAYPAL_AMOUNT_* 기본값 일치: $29/$49/$49/$25).
+window.ELUN_PAYPAL_ENABLED = true;
+
+let _elunPaypalCfg = null;
+function elunPaypalConfig() {
+  if (_elunPaypalCfg) return _elunPaypalCfg;
+  _elunPaypalCfg = fetch(window.ELUN_API_BASE + "/payment/paypal/config")
+    .then(function (r) { return r.ok ? r.json() : { enabled: false }; })
+    .catch(function () { _elunPaypalCfg = null; return { enabled: false }; });
+  return _elunPaypalCfg;
+}
+
+function elunLoadPaypalSdk(clientId) {
+  return new Promise(function (resolve, reject) {
+    if (window.paypal && window.paypal.Buttons) return resolve();
+    const old = document.getElementById("elun-paypal-sdk");
+    if (old) { old.addEventListener("load", function () { resolve(); }); return; }
+    const s = document.createElement("script");
+    s.id = "elun-paypal-sdk";
+    s.src = "https://www.paypal.com/sdk/js?client-id=" + encodeURIComponent(clientId)
+          + "&currency=USD&intent=capture&components=buttons&locale=en_US";
+    s.setAttribute("data-page-type", "checkout");
+    s.onload = function () { resolve(); };
+    s.onerror = function () { reject(new Error("PayPal script load failed")); };
+    document.head.appendChild(s);
+  });
+}
+
+const ELUN_PAYPAL_LABELS = {
+  single:  ["Precision Report", "$29"],
+  decade:  ["Precision Report + Decade", "$49"],
+  couple:  ["Compatibility Report", "$49"],
+  upgrade: ["Decade Upgrade", "$25"],
+};
+
+async function elunOpenPaypalCheckout(priceKey, opts) {
+  opts = opts || {};
+  const label = ELUN_PAYPAL_LABELS[priceKey];
+  if (!label) { alert("This product isn't available yet — please email hello@elun.me"); return; }
+
+  const old = document.getElementById("elun-pp-modal");
+  if (old) old.remove();
+  const wrap = document.createElement("div");
+  wrap.id = "elun-pp-modal";
+  wrap.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(8,6,4,.82);display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto";
+  wrap.innerHTML =
+    '<div style="max-width:420px;width:100%;background:#14100b;border:1px solid #c9a22755;border-radius:16px;padding:24px;font-family:inherit;color:#f3ece0;margin:auto">' +
+    '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:4px">' +
+    '<div style="font-size:16.5px;font-weight:700">' + label[0] + '</div>' +
+    '<div style="font-size:16.5px;font-weight:700;color:#c9a227">' + label[1] + '</div></div>' +
+    '<div style="font-size:13px;color:#b8ab97;line-height:1.5;margin-bottom:14px">Where should we send your report? Your email and order number re-open it any time.</div>' +
+    '<input id="elun-pp-email" type="email" autocomplete="email" placeholder="you@example.com" style="width:100%;box-sizing:border-box;background:#0e0b08;border:1px solid #3a3226;border-radius:10px;color:#f3ece0;padding:12px;font-size:15px;outline:none" />' +
+    '<label id="elun-pp-agree-box" style="display:flex;gap:9px;align-items:flex-start;margin-top:13px;font-size:12.5px;color:#b8ab97;line-height:1.5;cursor:pointer;border:1px solid #3a3226;border-radius:10px;padding:11px 12px;background:#0e0b08">' +
+    '<input id="elun-pp-agree" type="checkbox" style="margin-top:2px;flex:none;width:16px;height:16px;accent-color:#c9a227" />' +
+    '<span>I understand this is digital content delivered immediately, and agree to the <a href="/refund.html" target="_blank" style="color:#c9a227">refund policy</a>.</span></label>' +
+    '<div id="elun-pp-hint" style="font-size:12.5px;color:#d9807a;margin-top:8px;min-height:1em"></div>' +
+    '<div id="elun-pp-buttons" style="margin-top:10px;min-height:48px;position:relative;z-index:0"></div>' +
+    '<div id="elun-pp-status" style="font-size:13px;color:#b8ab97;text-align:center;margin-top:6px"></div>' +
+    '<button id="elun-pp-cancel" style="width:100%;margin-top:10px;background:transparent;border:1px solid #3a3226;border-radius:24px;color:#b8ab97;padding:10px;font-size:14px;cursor:pointer">Cancel</button>' +
+    '</div>';
+  document.body.appendChild(wrap);
+  const $ = function (id) { return wrap.querySelector(id); };
+  const emailEl = $("#elun-pp-email"), agreeEl = $("#elun-pp-agree"), hint = $("#elun-pp-hint"), status = $("#elun-pp-status");
+  let busy = false;
+  $("#elun-pp-cancel").onclick = function () { if (!busy) wrap.remove(); };
+  function emailOk() { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((emailEl.value || "").trim()); }
+  function formOk() { return emailOk() && agreeEl.checked; }
+  function explain() {
+    hint.textContent = !emailOk() ? "Enter your email above to continue."
+                     : !agreeEl.checked ? "Tick the box above to continue." : "";
+  }
+  status.textContent = "Loading secure checkout…";
+
+  const cfg = await elunPaypalConfig();
+  if (!cfg || !cfg.enabled || !cfg.client_id) {
+    wrap.remove();
+    alert("International checkout is being set up and will open shortly.\n\nEmail hello@elun.me and we'll send your report as soon as it's live.");
+    return;
+  }
+  try { await elunLoadPaypalSdk(cfg.client_id); }
+  catch (e) { status.textContent = "Couldn't load PayPal. Check your connection or ad-blocker and try again."; return; }
+  status.textContent = "";
+
+  let capturedEmail = "";
+  window.paypal.Buttons({
+    style: { layout: "vertical", shape: "pill", label: "pay", height: 44 },
+    onInit: function (data, actions) {
+      actions.disable();
+      function sync() { if (formOk()) { actions.enable(); hint.textContent = ""; } else actions.disable(); }
+      emailEl.addEventListener("input", sync);
+      agreeEl.addEventListener("change", sync);
+      sync();   // 자동완성으로 이미 채워진 경우
+    },
+    onClick: function () { if (!formOk()) explain(); },
+    createOrder: function () {
+      capturedEmail = emailEl.value.trim();
+      return fetch(window.ELUN_API_BASE + "/payment/paypal/create", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product: priceKey, email: capturedEmail }),
+      }).then(function (r) {
+        return r.ok ? r.json() : r.json().then(function (j) { throw new Error(j.detail || "create failed"); });
+      }).then(function (j) { return j.id; });
+    },
+    onApprove: function (data) {
+      busy = true;
+      status.textContent = "Confirming your payment…";
+      return fetch(window.ELUN_API_BASE + "/payment/paypal/capture", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order_id: data.orderID }),
+      }).then(function (r) {
+        return r.ok ? r.json() : r.json().then(function (j) { throw new Error(j.detail || "capture failed"); });
+      }).then(function (j) {
+        status.textContent = "Payment complete — opening your report…";
+        const dest = new URL(opts.redirectTo || "/report.html", location.href);
+        if (opts.includeOrder !== false) dest.searchParams.set("order", j.order);
+        dest.searchParams.set("email", j.email || capturedEmail);
+        location.href = dest.toString();
+      }).catch(function (err) {
+        busy = false;
+        status.style.color = "#d9807a";
+        status.textContent = "We couldn't confirm the payment (" + (err.message || err) + "). "
+          + "If you were charged, email hello@elun.me with PayPal order " + data.orderID + ".";
+      });
+    },
+    onCancel: function () { status.textContent = "Payment cancelled — nothing was charged."; },
+    onError: function (err) {
+      status.style.color = "#d9807a";
+      status.textContent = "PayPal reported an error. Please try again, or email hello@elun.me.";
+      console.error("[ELUN] PayPal error", err);
+    },
+  }).render("#elun-pp-buttons");
+  setTimeout(function () { emailEl.focus(); }, 50);
+}
+
 function elunOpenPaddleCheckout(priceKey, opts) {
   if (elunIsKoPage()) {
     // 앱(TWA) 안이면 Play 결제가 우선 — 외부 결제 링크는 정책 위반
@@ -405,6 +542,8 @@ function elunOpenPaddleCheckout(priceKey, opts) {
     }
     return;
   }
+  // 영문판: PayPal 우선 (서버 키 미설정이면 함수 안에서 기존 안내로 폴백)
+  if (window.ELUN_PAYPAL_ENABLED === true) { elunOpenPaypalCheckout(priceKey, opts); return; }
   const cfg = window.ELUN_CHECKOUT;
   const pid = cfg && cfg.products && cfg.products[priceKey];
   if (!pid) {
