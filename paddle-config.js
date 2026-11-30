@@ -415,7 +415,7 @@ function elunLoadPaypalSdk(clientId) {
     const s = document.createElement("script");
     s.id = "elun-paypal-sdk";
     s.src = "https://www.paypal.com/sdk/js?client-id=" + encodeURIComponent(clientId)
-          + "&currency=USD&intent=capture&components=buttons&locale=en_US";
+          + "&currency=USD&intent=capture&components=buttons&locale=en_US&disable-funding=card";
     s.setAttribute("data-page-type", "checkout");
     s.onload = function () { resolve(); };
     s.onerror = function () { reject(new Error("PayPal script load failed")); };
@@ -480,6 +480,7 @@ async function elunOpenPaypalCheckout(priceKey, opts) {
 
   let capturedEmail = "";
   window.paypal.Buttons({
+    fundingSource: window.paypal.FUNDING.PAYPAL,   // PayPal 버튼만 (카드 게스트결제 버튼 숨김)
     style: { layout: "vertical", shape: "pill", label: "pay", height: 44 },
     onInit: function (data, actions) {
       actions.disable();
