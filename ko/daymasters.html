@@ -47,6 +47,15 @@
   .chips{position:sticky;top:60px;z-index:15;background:#100d0aee;backdrop-filter:blur(10px);
     border-bottom:1px solid var(--line);padding:12px 0}
   .chips .row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;max-width:820px;margin:0 auto;padding:0 16px}
+  @media(max-width:640px){
+    /* 11개 칩이 3줄로 줄바꿈되며 sticky 상태로 화면을 영구 점유하던 문제 —
+       한 줄 가로 스크롤 바로 축소(점프 기능은 유지, 차지 공간은 최소화) */
+    .chips{padding:10px 0}
+    .chips .row{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;-webkit-overflow-scrolling:touch;
+      scrollbar-width:none}
+    .chips .row::-webkit-scrollbar{display:none}
+    .chip{flex:none}
+  }
   .chip{border:1px solid var(--line2);border-radius:20px;padding:5px 13px;font-size:13px;color:var(--ink2);
     display:flex;align-items:center;gap:6px;transition:.15s;background:var(--card)}
   .chip:hover{border-color:var(--gold);color:var(--gold2)}
